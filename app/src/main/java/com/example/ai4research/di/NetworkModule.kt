@@ -1,8 +1,10 @@
 package com.example.ai4research.di
 
 import com.example.ai4research.BuildConfig
+import com.example.ai4research.core.network.IngestAuthInterceptor
 import com.example.ai4research.core.network.NocoAuthInterceptor
 import com.example.ai4research.core.util.Constants
+import com.example.ai4research.data.remote.api.IngestApiService
 import com.example.ai4research.data.remote.api.NocoApiService
 import com.example.ai4research.data.remote.api.SiliconFlowApiService
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
@@ -99,6 +101,27 @@ object NetworkModule {
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
     }
+
+    @Provides
+    @Singleton
+    @Named("ingest")
+    fun provideIngestOkHttpClient(): OkHttpClient {
+        val loggingInterceptor = HttpLoggingInterceptor().apply {
+            level = if (BuildConfig.DEBUG) {
+                HttpLoggingInterceptor.Level.BASIC
+            } else {
+                HttpLoggingInterceptor.Level.NONE
+            }
+        }
+
+        return OkHttpClient.Builder()
+            .addInterceptor(IngestAuthInterceptor())
+            .addInterceptor(loggingInterceptor)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
     
     /**
      * 提供 NocoDB Retrofit 实例
@@ -137,6 +160,26 @@ object NetworkModule {
             .addConverterFactory(json.asConverterFactory(contentType))
             .build()
     }
+
+    @Provides
+    @Singleton
+    @Named("ingest")
+    fun provideIngestRetrofit(
+        @Named("ingest") okHttpClient: OkHttpClient,
+        json: Json
+    ): Retrofit {
+        val contentType = "application/json".toMediaType()
+        val baseUrl = (BuildConfig.AI4RESEARCH_INGEST_BASE_URL
+            .takeIf { it.isNotBlank() }
+            ?: "http://10.0.2.2:8765/")
+            .let { if (it.endsWith("/")) it else "$it/" }
+
+        return Retrofit.Builder()
+            .baseUrl(baseUrl)
+            .client(okHttpClient)
+            .addConverterFactory(json.asConverterFactory(contentType))
+            .build()
+    }
     
     /**
      * 提供 NocoApiService
@@ -154,5 +197,11 @@ object NetworkModule {
     @Singleton
     fun provideSiliconFlowApiService(@Named("siliconflow") retrofit: Retrofit): SiliconFlowApiService {
         return retrofit.create(SiliconFlowApiService::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun provideIngestApiService(@Named("ingest") retrofit: Retrofit): IngestApiService {
+        return retrofit.create(IngestApiService::class.java)
     }
 }

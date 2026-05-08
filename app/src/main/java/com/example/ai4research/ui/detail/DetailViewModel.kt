@@ -2,6 +2,8 @@ package com.example.ai4research.ui.detail
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai4research.data.repository.CloudIngestRepository
+import com.example.ai4research.data.repository.WikiSyncResult
 import com.example.ai4research.domain.model.ItemMetaData
 import com.example.ai4research.domain.model.ItemConnection
 import com.example.ai4research.domain.model.ItemType
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.time.Instant
 import javax.inject.Inject
 
 data class DetailUiState(
@@ -47,6 +50,8 @@ data class DetailUiState(
     val isAiSheetVisible: Boolean = false,
     val chatMessages: List<AiChatMessage> = emptyList(),
     val isAiResponding: Boolean = false,
+    val isSyncingToWiki: Boolean = false,
+    val wikiSyncStatus: WikiSyncStatusViewData? = null,
     val errorMessage: String? = null
 )
 
@@ -76,13 +81,25 @@ data class LiteratureComparisonViewData(
     val recommendation: String
 )
 
+data class WikiSyncStatusViewData(
+    val status: String,
+    val statusLabel: String,
+    val syncedAt: String? = null,
+    val jobId: String? = null,
+    val rawFile: String? = null,
+    val project: String? = null,
+    val message: String? = null,
+    val markdownTargets: List<String> = emptyList()
+)
+
 @HiltViewModel
 class DetailViewModel @Inject constructor(
     private val itemRepository: ItemRepository,
     private val knowledgeConnectionRepository: KnowledgeConnectionRepository,
     private val projectRepository: ProjectRepository,
     private val aiService: AIService,
-    private val imageScanImportService: ImageScanImportService
+    private val imageScanImportService: ImageScanImportService,
+    private val cloudIngestRepository: CloudIngestRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(DetailUiState())
@@ -108,7 +125,8 @@ class DetailViewModel @Inject constructor(
                 insightRecommendations = emptyList(),
                 isLookingUpInsightLinks = false,
                 chatMessages = emptyList(),
-                isAiResponding = false
+                isAiResponding = false,
+                isSyncingToWiki = false
             )
             val item = itemRepository.getItem(itemId)
             _uiState.value = _uiState.value.copy(
@@ -152,6 +170,8 @@ class DetailViewModel @Inject constructor(
                 isRegeneratingSummary = false,
                 isGeneratingReadingCard = false,
                 isRetryingOcr = false,
+                isSyncingToWiki = false,
+                wikiSyncStatus = item?.let(::extractWikiSyncStatus),
                 errorMessage = if (item == null) "未找到该条目" else null
             )
 
@@ -352,6 +372,24 @@ class DetailViewModel @Inject constructor(
                     errorMessage = "重新解析 OCR 失败: ${result.exceptionOrNull()?.message}"
                 )
             }
+        }
+    }
+
+    fun syncToWikiPipeline() {
+        val item = _uiState.value.item ?: return
+
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isSyncingToWiki = true, errorMessage = null)
+
+            cloudIngestRepository.syncItemToWiki(item)
+                .onSuccess { result ->
+                    val wikiSyncStatus = buildWikiSyncSuccessStatus(item, result)
+                    persistWikiSyncStatus(item, wikiSyncStatus)
+                }
+                .onFailure { error ->
+                    val wikiSyncStatus = buildWikiSyncFailureStatus(item, error)
+                    persistWikiSyncStatus(item, wikiSyncStatus, fallbackError = error.message)
+                }
         }
     }
 
@@ -633,6 +671,129 @@ class DetailViewModel @Inject constructor(
         summaryShort?.let { map["summary_short"] = it }
 
         return gson.toJson(map)
+    }
+
+    private suspend fun persistWikiSyncStatus(
+        item: ResearchItem,
+        wikiSyncStatus: WikiSyncStatusViewData,
+        fallbackError: String? = null
+    ) {
+        val mergedMetaJson = mergeWikiSyncIntoMetaJson(item.rawMetaJson, wikiSyncStatus)
+        val updateResult = itemRepository.updateItem(
+            id = item.id,
+            metaJson = mergedMetaJson
+        )
+
+        if (updateResult.isSuccess) {
+            load(item.id)
+        } else {
+            _uiState.value = _uiState.value.copy(
+                isSyncingToWiki = false,
+                wikiSyncStatus = wikiSyncStatus,
+                errorMessage = fallbackError
+                    ?: "同步到 Wiki 后写回状态失败: ${updateResult.exceptionOrNull()?.message}"
+            )
+        }
+    }
+
+    private fun mergeWikiSyncIntoMetaJson(
+        existingMetaJson: String?,
+        wikiSyncStatus: WikiSyncStatusViewData
+    ): String {
+        val type = object : TypeToken<MutableMap<String, Any?>>() {}.type
+        val map: MutableMap<String, Any?> = if (existingMetaJson.isNullOrBlank()) {
+            mutableMapOf()
+        } else {
+            runCatching { gson.fromJson(existingMetaJson, type) as MutableMap<String, Any?> }
+                .getOrElse { mutableMapOf() }
+        }
+
+        map["wiki_sync"] = buildMap<String, Any?> {
+            put("status", wikiSyncStatus.status)
+            put("status_label", wikiSyncStatus.statusLabel)
+            put("synced_at", wikiSyncStatus.syncedAt)
+            put("job_id", wikiSyncStatus.jobId)
+            put("raw_file", wikiSyncStatus.rawFile)
+            put("project", wikiSyncStatus.project)
+            put("message", wikiSyncStatus.message)
+            put("markdown_targets", wikiSyncStatus.markdownTargets)
+        }.filterValues { value ->
+            when (value) {
+                null -> false
+                is String -> value.isNotBlank()
+                is List<*> -> value.isNotEmpty()
+                else -> true
+            }
+        }
+
+        return gson.toJson(map)
+    }
+
+    private fun extractWikiSyncStatus(item: ResearchItem): WikiSyncStatusViewData? {
+        val type = object : TypeToken<Map<String, Any?>>() {}.type
+        val metaMap = runCatching { gson.fromJson<Map<String, Any?>>(item.rawMetaJson, type) }.getOrNull()
+            ?: return null
+        val wikiSync = metaMap["wiki_sync"] as? Map<*, *> ?: return null
+        val status = wikiSync["status"]?.toString()?.takeIf { it.isNotBlank() } ?: return null
+        val markdownTargets = (wikiSync["markdown_targets"] as? List<*>)
+            ?.mapNotNull { it?.toString() }
+            .orEmpty()
+
+        return WikiSyncStatusViewData(
+            status = status,
+            statusLabel = wikiSync["status_label"]?.toString()?.takeIf { it.isNotBlank() }
+                ?: statusToLabel(status),
+            syncedAt = wikiSync["synced_at"]?.toString(),
+            jobId = wikiSync["job_id"]?.toString(),
+            rawFile = wikiSync["raw_file"]?.toString(),
+            project = wikiSync["project"]?.toString(),
+            message = wikiSync["message"]?.toString(),
+            markdownTargets = markdownTargets
+        )
+    }
+
+    private fun buildWikiSyncSuccessStatus(
+        item: ResearchItem,
+        result: WikiSyncResult
+    ): WikiSyncStatusViewData {
+        val message = when {
+            result.githubReadmeFetched -> "已同步，且抓取了 GitHub README"
+            !result.githubReadmeError.isNullOrBlank() -> result.githubReadmeError
+            else -> "已写入本地 Wiki"
+        }
+
+        return WikiSyncStatusViewData(
+            status = result.status,
+            statusLabel = statusToLabel(result.status),
+            syncedAt = Instant.now().toString(),
+            jobId = result.jobId,
+            rawFile = result.rawFile,
+            project = result.project.ifBlank { item.projectName ?: item.projectId ?: "unassigned" },
+            message = message,
+            markdownTargets = result.markdownTargets
+        )
+    }
+
+    private fun buildWikiSyncFailureStatus(
+        item: ResearchItem,
+        error: Throwable
+    ): WikiSyncStatusViewData {
+        return WikiSyncStatusViewData(
+            status = "failed",
+            statusLabel = statusToLabel("failed"),
+            syncedAt = Instant.now().toString(),
+            project = item.projectName ?: item.projectId ?: "unassigned",
+            message = error.message ?: "同步失败"
+        )
+    }
+
+    private fun statusToLabel(status: String): String {
+        return when (status.lowercase()) {
+            "completed", "success" -> "已同步到 Wiki"
+            "running", "syncing" -> "正在同步到 Wiki"
+            "failed" -> "同步到 Wiki 失败"
+            else -> "Wiki 同步状态未知"
+        }
     }
 
     private fun calculateInsightLinkScore(

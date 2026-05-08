@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -582,6 +583,15 @@ fun DetailScreen(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            WikiSyncCard(
+                projectName = item?.projectName?.takeIf { it.isNotBlank() } ?: item?.projectId ?: "unassigned",
+                syncStatus = uiState.wikiSyncStatus,
+                isSyncing = uiState.isSyncingToWiki,
+                isDark = isDarkTheme,
+                onSync = { viewModel.syncToWikiPipeline() }
+            )
 
             if (item?.projectId != null) {
                 Spacer(modifier = Modifier.height(10.dp))
@@ -2305,6 +2315,101 @@ private data class InsightDetailUi(
     val audioDurationSeconds: Int,
     val createdAtLabel: String
 )
+
+@Composable
+private fun WikiSyncCard(
+    projectName: String,
+    syncStatus: WikiSyncStatusViewData?,
+    isSyncing: Boolean,
+    isDark: Boolean,
+    onSync: () -> Unit
+) {
+    val cardBg = if (isDark) Color(0xFF1C2431) else Color(0xFFF4F8FB)
+    val borderColor = if (isDark) Color(0x334FC3F7) else Color(0x224FC3F7)
+    val accentColor = when (syncStatus?.status?.lowercase()) {
+        "completed", "success" -> Color(0xFF10B981)
+        "failed" -> Color(0xFFEF4444)
+        else -> Color(0xFF0EA5E9)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(cardBg)
+            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "同步到 Wiki",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = accentColor
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "目标项目: $projectName",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isDark) Color.White.copy(alpha = 0.72f) else Color.Black.copy(alpha = 0.65f)
+                )
+            }
+            Button(
+                onClick = onSync,
+                enabled = !isSyncing
+            ) {
+                Text(if (isSyncing) "同步中..." else "同步到 Wiki")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = syncStatus?.statusLabel ?: "尚未同步到 Wiki",
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = if (isDark) Color.White else Color.Black
+        )
+
+        syncStatus?.message?.takeIf { it.isNotBlank() }?.let { message ->
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isDark) Color.White.copy(alpha = 0.72f) else Color.Black.copy(alpha = 0.65f)
+            )
+        }
+
+        syncStatus?.jobId?.takeIf { it.isNotBlank() }?.let { jobId ->
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Job ID: $jobId",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isDark) Color.White.copy(alpha = 0.64f) else Color.Black.copy(alpha = 0.58f)
+            )
+        }
+
+        syncStatus?.rawFile?.takeIf { it.isNotBlank() }?.let { rawFile ->
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "RAW: ${rawFile.substringAfterLast('\\').substringAfterLast('/')}",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isDark) Color.White.copy(alpha = 0.64f) else Color.Black.copy(alpha = 0.58f)
+            )
+        }
+
+        if (isSyncing) {
+            Spacer(modifier = Modifier.height(10.dp))
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = accentColor,
+                trackColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+            )
+        }
+    }
+}
 
 private fun parseInsightDetail(item: com.example.ai4research.domain.model.ResearchItem): InsightDetailUi {
     val metaJson = item.rawMetaJson

@@ -37,6 +37,11 @@
 .cxx
 local.properties
 .env.local
+gist-ingest-server/.env
+gist-ingest-server/.deps/
+gist-ingest-server/.venv/
+gist-ingest-server/logs/
+.pip-cache/
 __pycache__/
 *.pyc
 *.rar

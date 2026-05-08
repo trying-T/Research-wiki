@@ -167,3 +167,51 @@ README.md                  项目说明
 - `FOREGROUND_SERVICE`：悬浮窗与后台任务
 - `FOREGROUND_SERVICE_MEDIA_PROJECTION`：截图采集
 - `POST_NOTIFICATIONS`：通知
+
+---
+
+## Current Version Additions
+
+- Changelog: [changelog/v1.0.0.md](./changelog/v1.0.0.md)
+- Desktop ingest service: [gist-ingest-server/README.md](./gist-ingest-server/README.md)
+
+### Mobile-to-Wiki Pipeline
+
+This version already supports a first-phase Mobile-to-Wiki sync flow:
+
+- Android detail page now includes a `同步到 Wiki` button.
+- Existing research items can be posted to a local FastAPI ingest server over LAN.
+- The desktop ingest server writes both RAW payload files and wiki markdown append records.
+- Sync status is written back into `meta_json.wiki_sync`, so no Room migration was introduced for this feature.
+
+### New Environment Variables
+
+Add these values in `.env.local` for Android:
+
+- `AI4RESEARCH_INGEST_BASE_URL`
+- `AI4RESEARCH_INGEST_TOKEN`
+
+Add these values in `gist-ingest-server/.env` for the desktop-side server:
+
+- `WIKI_ROOT`
+- `INGEST_TOKEN`
+- `INGEST_HOST`
+- `INGEST_PORT`
+
+### Desktop Service Output
+
+The current FastAPI ingest service writes to:
+
+- `RAW/{project or unassigned}/`
+- `Wiki/projects/{project}/sources.md`
+- `Wiki/projects/{project}/github.md`
+- `Wiki/projects/{project}/insights.md`
+- `Wiki/projects/{project}/ingest_log.md`
+
+### Current Acceptance Result
+
+This repository has already been validated with a real device sync run:
+
+- local ingest server started successfully
+- Android `Research wiki` build installed successfully
+- a synced item produced a real RAW record in the configured wiki root
